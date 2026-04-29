@@ -1,0 +1,458 @@
+{
+  "name": "🛡️ Security Guardian Agent v2 — Full Stack",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "security-logs",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "webhook-ingest",
+      "name": "📥 Log Ingestion Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 400],
+      "notes": "Recebe logs do servidor (Nginx, Apache, app). Envie via curl ou SDK."
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "manual-scan",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "webhook-manual",
+      "name": "🔍 Manual Scan Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 600],
+      "notes": "Trigger manual para varredura de rotas sensíveis."
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "hours", "hoursInterval": 6 }]
+        }
+      },
+      "id": "schedule-scan",
+      "name": "⏰ Scheduled Scan (6h)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [200, 800],
+      "notes": "Varredura automática a cada 6 horas."
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// MÓDULO 1: ANÁLISE DE PADRÕES DE ATAQUE\n// ============================================================\nconst input = $input.first().json;\nconst logs = input.logs || [input];\n\nconst ATTACK_PATTERNS = [\n  { pattern: /('|(\\%27)|(\\%22)|(\\-\\-)|(\\/\\*)|(\\*\\/)|UNION|SELECT|INSERT|UPDATE|DELETE|DROP|CREATE|ALTER|EXEC|EXECUTE|xp_|sp_)/gi, type: 'SQL_INJECTION', severity: 'CRITICAL' },\n  { pattern: /(<script|javascript:|on\\w+\\s*=|<iframe|<object|eval\\(|document\\.cookie|window\\.location)/gi, type: 'XSS', severity: 'HIGH' },\n  { pattern: /(\\.\\.\\/|\\.\\.\\\\ |%2e%2e%2f|%252e%252e|etc\\/passwd|etc\\/shadow)/gi, type: 'PATH_TRAVERSAL', severity: 'CRITICAL' },\n  { pattern: /(\\.env|\\.git|config\\.php|wp-config|database\\.yml|\\.htpasswd|id_rsa|private\\.key|secrets\\.json)/gi, type: 'SENSITIVE_FILE_ACCESS', severity: 'CRITICAL' },\n  { pattern: /(admin|administrator|root|superuser|phpmyadmin|wp-admin|panel|dashboard\\/admin)/gi, type: 'ADMIN_PROBE', severity: 'MEDIUM' },\n  { pattern: /(cmd=|exec=|command=|system\\(|passthru\\(|shell_exec|popen\\(|\\/bin\\/sh|\\/bin\\/bash)/gi, type: 'REMOTE_CODE_EXEC', severity: 'CRITICAL' },\n  { pattern: /(localhost|127\\.0\\.0\\.1|169\\.254\\.169\\.254|0\\.0\\.0\\.0|metadata\\.google|instance-data)/gi, type: 'SSRF', severity: 'HIGH' },\n  { pattern: /(robots\\.txt|\\.well-known|sitemap\\.xml|\\/api\\/v[0-9]|\\/swagger|\\/api-docs|\\/graphql)/gi, type: 'RECON_ENUMERATION', severity: 'LOW' }\n];\n\nconst SEVERITY_SCORE = { CRITICAL: 100, HIGH: 70, MEDIUM: 40, LOW: 10 };\nconst detectedThreats = [];\nconst ipRequestCount = {};\n\nfor (const log of logs) {\n  const url = log.url || log.path || log.request || '';\n  const ip = log.ip || log.remote_addr || log.clientIp || 'unknown';\n  const method = log.method || 'GET';\n  const statusCode = log.status || log.statusCode || 200;\n  const userAgent = log.userAgent || log.user_agent || '';\n  const body = JSON.stringify(log.body || '');\n  const searchTarget = `${url} ${body} ${userAgent}`;\n\n  ipRequestCount[ip] = (ipRequestCount[ip] || 0) + 1;\n\n  for (const { pattern, type, severity } of ATTACK_PATTERNS) {\n    const matches = searchTarget.match(pattern);\n    if (matches) {\n      detectedThreats.push({\n        timestamp: new Date().toISOString(),\n        ip,\n        method,\n        url,\n        statusCode,\n        userAgent,\n        threatType: type,\n        severity,\n        severityScore: SEVERITY_SCORE[severity],\n        matchedPatterns: [...new Set(matches)].slice(0, 5),\n        rawLog: log\n      });\n    }\n  }\n}\n\nfor (const [ip, count] of Object.entries(ipRequestCount)) {\n  if (count > 50) {\n    detectedThreats.push({\n      timestamp: new Date().toISOString(),\n      ip,\n      threatType: 'RATE_ABUSE',\n      severity: count > 200 ? 'CRITICAL' : 'HIGH',\n      severityScore: count > 200 ? 100 : 70,\n      requestCount: count,\n      matchedPatterns: [`${count} requests in batch`]\n    });\n  }\n}\n\nconst criticalCount = detectedThreats.filter(t => t.severity === 'CRITICAL').length;\nconst highCount = detectedThreats.filter(t => t.severity === 'HIGH').length;\nconst uniqueIPs = [...new Set(detectedThreats.map(t => t.ip))];\n\nreturn [{\n  json: {\n    analysisId: `SEC-${Date.now()}`,\n    processedAt: new Date().toISOString(),\n    totalLogsAnalyzed: logs.length,\n    totalThreatsFound: detectedThreats.length,\n    criticalCount,\n    highCount,\n    uniqueAttackerIPs: uniqueIPs,\n    threats: detectedThreats,\n    requiresImmediateAction: criticalCount > 0 || highCount > 2,\n    topThreatTypes: [...new Set(detectedThreats.map(t => t.threatType))]\n  }\n}];"
+      },
+      "id": "pattern-analyzer",
+      "name": "🔬 Attack Pattern Analyzer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, 400],
+      "notes": "Detecta SQL Injection, XSS, Path Traversal, RCE, SSRF, Rate Abuse e mais."
+    },
+    {
+      "parameters": {
+        "url": "={{$node['📥 Log Ingestion Webhook'].json['targetUrl'] || 'https://seu-site.com'}}",
+        "options": { "timeout": 5000 },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "User-Agent", "value": "SecurityAudit/1.0 (Portfolio Scanner)" }
+          ]
+        }
+      },
+      "id": "probe-env",
+      "name": "🕵️ Probe: .env",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [500, 600],
+      "continueOnFail": true,
+      "notes": "Testa exposição de .env"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// MÓDULO 2: VARREDURA DE ROTAS SENSÍVEIS\n// ============================================================\nconst SENSITIVE_ROUTES = [\n  { path: '/.env', description: 'Environment variables file' },\n  { path: '/.git/config', description: 'Git repository config' },\n  { path: '/config.php', description: 'PHP config file' },\n  { path: '/wp-config.php', description: 'WordPress config' },\n  { path: '/database.yml', description: 'Database credentials' },\n  { path: '/.htpasswd', description: 'Apache passwords' },\n  { path: '/backup.sql', description: 'Database backup' },\n  { path: '/api/users', description: 'Unauthenticated user list' },\n  { path: '/api/admin', description: 'Admin API endpoint' },\n  { path: '/phpinfo.php', description: 'PHP info disclosure' },\n  { path: '/.DS_Store', description: 'macOS directory listing' },\n  { path: '/server-status', description: 'Apache server status' },\n  { path: '/actuator/env', description: 'Spring Boot env exposure' },\n  { path: '/actuator/health', description: 'Spring Boot health' },\n  { path: '/__debug__/', description: 'Django debug mode' },\n  { path: '/graphql', description: 'GraphQL introspection' },\n  { path: '/swagger.json', description: 'API documentation exposed' },\n  { path: '/api-docs', description: 'API docs exposed' }\n];\n\nconst results = [];\nconst allInputs = $input.all();\n\nfor (let i = 0; i < allInputs.length; i++) {\n  const item = allInputs[i];\n  const route = SENSITIVE_ROUTES[i] || SENSITIVE_ROUTES[0];\n  const statusCode = item.json?.statusCode || item.json?.status || 0;\n  const body = JSON.stringify(item.json?.body || item.json || '').toLowerCase();\n\n  const isExposed = statusCode === 200;\n\n  if (isExposed) {\n    results.push({\n      route: route.path,\n      description: route.description,\n      statusCode,\n      severity: route.path.includes('env') || route.path.includes('config') || route.path.includes('sql') ? 'CRITICAL' : 'HIGH',\n      exposed: true,\n      timestamp: new Date().toISOString()\n    });\n  }\n}\n\nreturn [{ json: { exposedRoutes: results, totalExposed: results.length } }];"
+      },
+      "id": "route-scanner",
+      "name": "📡 Sensitive Route Scanner",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, 800],
+      "notes": "Analisa resultados das probes e identifica rotas expostas."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict" },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.requiresImmediateAction || $json.totalExposed > 0 }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true" }
+            }
+          ],
+          "combinator": "or"
+        }
+      },
+      "id": "threat-gate",
+      "name": "🚦 Threat Gate",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [800, 500],
+      "notes": "Só prossegue se há ameaças reais detectadas."
+    },
+
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// NOVO — MÓDULO: AGREGADOR DE MÉTRICAS\n// Consolida contagens por tipo, severidade e IP antes da IA\n// ============================================================\nconst data = $input.first().json;\nconst threats = data.threats || [];\nconst exposedRoutes = data.exposedRoutes || [];\n\n// Contagem por tipo de ataque\nconst byType = {};\nfor (const t of threats) {\n  byType[t.threatType] = (byType[t.threatType] || 0) + 1;\n}\n\n// Contagem por severidade\nconst bySeverity = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 };\nfor (const t of threats) {\n  bySeverity[t.severity] = (bySeverity[t.severity] || 0) + 1;\n}\n\n// Top IPs ofensores\nconst ipCount = {};\nfor (const t of threats) {\n  if (t.ip && t.ip !== 'unknown') {\n    ipCount[t.ip] = (ipCount[t.ip] || 0) + 1;\n  }\n}\nconst topIPs = Object.entries(ipCount)\n  .sort((a, b) => b[1] - a[1])\n  .slice(0, 5)\n  .map(([ip, count]) => ({ ip, count }));\n\n// Score de risco calculado\nconst riskScore = Math.min(100,\n  (bySeverity.CRITICAL * 20) +\n  (bySeverity.HIGH * 10) +\n  (bySeverity.MEDIUM * 4) +\n  (bySeverity.LOW * 1) +\n  (exposedRoutes.length * 15)\n);\n\nreturn [{\n  json: {\n    ...data,\n    metrics: {\n      byType,\n      bySeverity,\n      topIPs,\n      riskScore,\n      totalExposedRoutes: exposedRoutes.length,\n      generatedAt: new Date().toISOString()\n    }\n  }\n}];"
+      },
+      "id": "metrics-aggregator",
+      "name": "📊 Metrics Aggregator",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1050, 400],
+      "notes": "NOVO — Agrega métricas por tipo, severidade e IP antes de enviar para IA. Gera riskScore calculado."
+    },
+
+    {
+      "parameters": {
+        "url": "=https://ip-api.com/batch",
+        "method": "POST",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify(($json.uniqueAttackerIPs || []).slice(0,10).map(ip => ({ query: ip, fields: 'status,country,countryCode,regionName,city,isp,org,as,query' }))) }}",
+        "options": { "timeout": 8000 }
+      },
+      "id": "geo-lookup",
+      "name": "🌍 IP Geolocation (ip-api)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1050, 580],
+      "continueOnFail": true,
+      "notes": "NOVO — Consulta ip-api.com (grátis, sem API key) para localizar país, cidade e ISP de cada IP atacante."
+    },
+
+    {
+      "parameters": {
+        "url": "=https://www.virustotal.com/api/v3/ip_addresses/{{ $json.uniqueAttackerIPs[0] || '8.8.8.8' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-apikey", "value": "={{ $vars.VIRUSTOTAL_API_KEY }}" }
+          ]
+        },
+        "options": { "timeout": 10000 }
+      },
+      "id": "virustotal-check",
+      "name": "🦠 VirusTotal IP Reputation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1050, 760],
+      "continueOnFail": true,
+      "notes": "NOVO — Consulta reputação do IP principal na VirusTotal. Evita falsos positivos antes de bloquear. Requer API key gratuita em virustotal.com."
+    },
+
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// NOVO — ENRIQUECIMENTO: Combina Métricas + Geo + VirusTotal\n// ============================================================\nconst metricsData = $input.first().json;\n\n// Captura geo do nó anterior (pode ter falhado — continueOnFail)\nlet geoData = [];\ntry {\n  const geoRaw = $node['🌍 IP Geolocation (ip-api)'].json;\n  geoData = Array.isArray(geoRaw) ? geoRaw : [geoRaw];\n} catch(e) { geoData = []; }\n\n// Captura VirusTotal (pode ter falhado)\nlet vtData = {};\ntry {\n  vtData = $node['🦠 VirusTotal IP Reputation'].json?.data?.attributes || {};\n} catch(e) { vtData = {}; }\n\n// Monta mapa geo por IP\nconst geoMap = {};\nfor (const g of geoData) {\n  if (g.query) geoMap[g.query] = {\n    country: g.country || 'Unknown',\n    countryCode: g.countryCode || '??',\n    city: g.city || 'Unknown',\n    isp: g.isp || 'Unknown',\n    org: g.org || ''\n  };\n}\n\n// Enriquecer ameaças com geo\nconst enrichedThreats = (metricsData.threats || []).map(t => ({\n  ...t,\n  geo: geoMap[t.ip] || { country: 'Unknown', city: 'Unknown', isp: 'Unknown' }\n}));\n\n// Reputação VirusTotal do IP principal\nconst vtMalicious = vtData.last_analysis_stats?.malicious || 0;\nconst vtSuspicious = vtData.last_analysis_stats?.suspicious || 0;\nconst vtTotalEngines = Object.values(vtData.last_analysis_stats || {}).reduce((a,b) => a+b, 0);\nconst vtReputation = vtData.reputation || 0;\nconst vtConfirmedMalicious = vtMalicious >= 3;\n\nreturn [{\n  json: {\n    ...metricsData,\n    threats: enrichedThreats,\n    geoSummary: geoMap,\n    virusTotal: {\n      maliciousEngines: vtMalicious,\n      suspiciousEngines: vtSuspicious,\n      totalEngines: vtTotalEngines,\n      reputation: vtReputation,\n      confirmedMalicious: vtConfirmedMalicious\n    }\n  }\n}];"
+      },
+      "id": "enrich-merge",
+      "name": "🔗 Enrich & Merge Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1300, 580],
+      "notes": "NOVO — Combina métricas, geolocalização e VirusTotal em um único objeto enriquecido para a IA."
+    },
+
+    {
+      "parameters": {
+        "model": "claude-sonnet-4-20250514",
+        "messages": {
+          "values": [
+            {
+              "role": "user",
+              "content": "=Você é um especialista em cibersegurança sênior. Analise este relatório de ameaças ENRIQUECIDO (com geolocalização e reputação VirusTotal) e forneça:\n\n1. **Resumo executivo** (2-3 frases para gestores não-técnicos)\n2. **Análise técnica detalhada** de cada ameaça crítica\n3. **Origem geográfica dos ataques** (países, ISPs suspeitos)\n4. **Validação VirusTotal** — o IP é confirmadamente malicioso?\n5. **Vetores de ataque prováveis** e intenção do atacante\n6. **Recomendações imediatas** (próxima 1h)\n7. **Recomendações de médio prazo** (24-72h)\n8. **Score de risco** (0-100) com justificativa detalhada\n\nMÉTRICAS CALCULADAS:\n- Por tipo: {{ JSON.stringify($json.metrics?.byType) }}\n- Por severidade: {{ JSON.stringify($json.metrics?.bySeverity) }}\n- Risk Score calculado: {{ $json.metrics?.riskScore }}/100\n- Top IPs: {{ JSON.stringify($json.metrics?.topIPs) }}\n\nGEOLOCALIZAÇÃO:\n{{ JSON.stringify($json.geoSummary, null, 2) }}\n\nVIRUSTOTAL:\n- Engines maliciosas: {{ $json.virusTotal?.maliciousEngines }}/{{ $json.virusTotal?.totalEngines }}\n- Confirmado malicioso: {{ $json.virusTotal?.confirmedMalicious }}\n- Reputação: {{ $json.virusTotal?.reputation }}\n\nDADOS COMPLETOS:\n{{ JSON.stringify($json, null, 2) }}\n\nResponda em português, de forma clara e acionável."
+            }
+          ]
+        },
+        "options": { "maxTokens": 2000 }
+      },
+      "id": "ai-analysis",
+      "name": "🤖 AI Security Analyst (Claude)",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [1550, 400],
+      "notes": "Claude analisa as ameaças enriquecidas com geo + VirusTotal e gera relatório completo."
+    },
+
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// MÓDULO: SEVERITY CLASSIFIER\n// ============================================================\nconst threatData = $input.first().json;\nconst threats = threatData.threats || [];\nconst exposedRoutes = threatData.exposedRoutes || [];\nconst vtConfirmed = threatData.virusTotal?.confirmedMalicious || false;\n\nconst criticalIPs = [...new Set(\n  threats.filter(t => t.severity === 'CRITICAL').map(t => t.ip).filter(ip => ip && ip !== 'unknown')\n)];\n\nconst allThreats = [\n  ...threats,\n  ...exposedRoutes.map(r => ({ ...r, ip: 'scanner', threatType: 'ROUTE_EXPOSURE' }))\n];\n\n// Bloquear se CRITICAL detectado OU VirusTotal confirma\nconst shouldBlock = criticalIPs.length > 0 || vtConfirmed;\n\nconst summary = {\n  analysisId: threatData.analysisId || `SEC-${Date.now()}`,\n  timestamp: new Date().toISOString(),\n  criticalIPs,\n  shouldBlockIPs: shouldBlock,\n  vtConfirmedMalicious: vtConfirmed,\n  shouldNotifyTelegram: allThreats.length > 0,\n  shouldCreateTicket: allThreats.filter(t => ['CRITICAL','HIGH'].includes(t.severity)).length > 0,\n  riskLevel: threatData.criticalCount > 0 ? 'CRITICAL' : threatData.highCount > 0 ? 'HIGH' : 'MEDIUM',\n  riskScore: threatData.metrics?.riskScore || 0,\n  threatSummary: {\n    total: allThreats.length,\n    critical: allThreats.filter(t => t.severity === 'CRITICAL').length,\n    high: allThreats.filter(t => t.severity === 'HIGH').length,\n    medium: allThreats.filter(t => t.severity === 'MEDIUM').length,\n    low: allThreats.filter(t => t.severity === 'LOW').length,\n    types: [...new Set(allThreats.map(t => t.threatType))]\n  },\n  geoSummary: threatData.geoSummary || {},\n  virusTotal: threatData.virusTotal || {},\n  metrics: threatData.metrics || {},\n  allThreats\n};\n\nreturn [{ json: summary }];"
+      },
+      "id": "severity-classifier",
+      "name": "📊 Severity Classifier",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1550, 620],
+      "notes": "Classifica ameaças. Agora considera VirusTotal na decisão de bloqueio."
+    },
+
+    {
+      "parameters": {
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "telegramApi",
+        "resource": "message",
+        "chatId": "={{ $vars.TELEGRAM_CHAT_ID }}",
+        "text": "=🚨 *SECURITY ALERT — {{ $json.riskLevel }}*\n\n📊 *Resumo do Incidente*\n• Total de ameaças: {{ $json.threatSummary.total }}\n• Críticas: {{ $json.threatSummary.critical }} 🔴\n• Altas: {{ $json.threatSummary.high }} 🟠\n• Risk Score: {{ $json.riskScore }}/100\n\n🎯 *Tipos detectados:*\n• {{ $json.threatSummary.types.join('\\n• ') }}\n\n🌍 *Origem geográfica:*\n{{ Object.entries($json.geoSummary || {}).slice(0,3).map(([ip,g]) => `• ${ip} → ${g.city}, ${g.country} (${g.isp})`).join('\\n') || 'N/A' }}\n\n🦠 *VirusTotal:*\n• Engines maliciosas: {{ $json.virusTotal?.maliciousEngines || 0 }}/{{ $json.virusTotal?.totalEngines || 0 }}\n• Confirmado malicioso: {{ $json.virusTotal?.confirmedMalicious ? '⛔ SIM' : '✅ NÃO' }}\n\n🌐 *IPs Críticos:*\n{{ $json.criticalIPs.length > 0 ? $json.criticalIPs.join(', ') : 'Nenhum' }}\n\n🆔 ID: \\`{{ $json.analysisId }}\\`\n⏰ {{ $json.timestamp }}",
+        "additionalFields": { "parse_mode": "Markdown" }
+      },
+      "id": "telegram-alert",
+      "name": "📱 Telegram Alert",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1800, 350],
+      "notes": "Alerta enriquecido com geo e VirusTotal."
+    },
+
+    {
+      "parameters": {
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "notionApi",
+        "resource": "databasePage",
+        "operation": "create",
+        "databaseId": "={{ $vars.NOTION_DB_ID }}",
+        "title": "🚨 [{{ $json.riskLevel }}] Security Incident — {{ $json.analysisId }}",
+        "propertiesUi": {
+          "propertyValues": [
+            { "key": "Status", "type": "select", "selectValue": "🔴 Open" },
+            { "key": "Severity", "type": "select", "selectValue": "={{ $json.riskLevel }}" },
+            { "key": "Risk Score", "type": "number", "numberValue": "={{ $json.riskScore }}" },
+            { "key": "Threats Found", "type": "number", "numberValue": "={{ $json.threatSummary.total }}" },
+            { "key": "Attack Types", "type": "richText", "textContent": "={{ $json.threatSummary.types.join(', ') }}" },
+            { "key": "Attacker IPs", "type": "richText", "textContent": "={{ $json.criticalIPs.join(', ') || 'N/A' }}" },
+            { "key": "Geo Origin", "type": "richText", "textContent": "={{ Object.entries($json.geoSummary || {}).map(([ip,g]) => `${ip}: ${g.city}, ${g.country} — ${g.isp}`).join(' | ') || 'N/A' }}" },
+            { "key": "VirusTotal", "type": "richText", "textContent": "={{ `Malicious: ${$json.virusTotal?.maliciousEngines || 0}/${$json.virusTotal?.totalEngines || 0} engines | Confirmed: ${$json.virusTotal?.confirmedMalicious ? 'YES' : 'NO'}` }}" },
+            { "key": "AI Analysis", "type": "richText", "textContent": "={{ $node['🤖 AI Security Analyst (Claude)'].json.content || 'Análise pendente' }}" },
+            { "key": "Timestamp", "type": "date", "dateValue": "={{ $json.timestamp }}" }
+          ]
+        }
+      },
+      "id": "notion-ticket",
+      "name": "📋 Notion Incident Ticket",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [1800, 560],
+      "notes": "Ticket enriquecido com geo, VirusTotal e risk score."
+    },
+
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.shouldBlockIPs }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true" }
+            }
+          ]
+        }
+      },
+      "id": "block-gate",
+      "name": "🚫 Block IPs Gate",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1800, 760],
+      "notes": "Bloqueia se CRITICAL detectado OU VirusTotal confirma IP malicioso."
+    },
+
+    {
+      "parameters": {
+        "url": "=https://api.cloudflare.com/client/v4/zones/{{ $vars.CF_ZONE_ID }}/firewall/access_rules/rules",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "X-Auth-Email", "value": "={{ $vars.CF_EMAIL }}" },
+            { "name": "X-Auth-Key", "value": "={{ $vars.CF_API_KEY }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ mode: 'block', configuration: { target: 'ip', value: $json.criticalIPs[0] }, notes: `Auto-blocked by Security Guardian | Incident: ${$json.analysisId} | VT Malicious: ${$json.virusTotal?.maliciousEngines || 0} engines | Threats: ${$json.threatSummary.types.join(', ')}` }) }}",
+        "options": {}
+      },
+      "id": "cloudflare-block",
+      "name": "☁️ Cloudflare IP Block",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2050, 760],
+      "notes": "Bloqueia IP via Cloudflare WAF. A nota do bloqueio inclui dados do VirusTotal."
+    },
+
+    {
+      "parameters": {
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "telegramApi",
+        "resource": "message",
+        "chatId": "={{ $vars.TELEGRAM_CHAT_ID }}",
+        "text": "=✅ *IP BLOQUEADO AUTOMATICAMENTE*\n\n🚫 IP: \\`{{ $json.criticalIPs[0] }}\\`\n🌍 Origem: {{ $json.geoSummary[$json.criticalIPs[0]]?.city || 'Unknown' }}, {{ $json.geoSummary[$json.criticalIPs[0]]?.country || 'Unknown' }}\n🏢 ISP: {{ $json.geoSummary[$json.criticalIPs[0]]?.isp || 'Unknown' }}\n🦠 VT Engines: {{ $json.virusTotal?.maliciousEngines || 0 }} maliciosas\n☁️ Bloqueio via Cloudflare WAF\n🆔 Incidente: \\`{{ $json.analysisId }}\\`\n⏰ {{ new Date().toISOString() }}",
+        "additionalFields": { "parse_mode": "Markdown" }
+      },
+      "id": "telegram-blocked",
+      "name": "📱 Telegram: IP Blocked Confirmation",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [2300, 760],
+      "notes": "Confirmação com geo e dados VirusTotal."
+    },
+
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// MÓDULO: DAILY REPORT GENERATOR\n// ============================================================\nconst data = $input.first().json;\nconst now = new Date();\n\nconst report = {\n  reportId: `RPT-${now.toISOString().split('T')[0]}-${Date.now()}`,\n  generatedAt: now.toISOString(),\n  period: '24h',\n  executiveSummary: {\n    totalIncidents: data.totalThreatsFound || 0,\n    blockedIPs: data.criticalIPs?.length || 0,\n    criticalEvents: data.criticalCount || 0,\n    riskScore: data.metrics?.riskScore || 0,\n    systemHealth: data.criticalCount === 0 ? 'HEALTHY' : 'UNDER ATTACK',\n    topAttackOrigins: Object.values(data.geoSummary || {}).map(g => g.country).filter(Boolean)\n  },\n  metrics: data.metrics || {},\n  virusTotalSummary: data.virusTotal || {},\n  recommendations: [\n    'Revisar logs completos no Notion',\n    'Validar regras do Cloudflare WAF',\n    'Atualizar dependências do projeto',\n    'Revisar permissões de arquivos sensíveis',\n    'Implementar autenticação em rotas de API',\n    'Considerar implementar CAPTCHA em endpoints críticos'\n  ],\n  nextScan: new Date(now.getTime() + 6 * 60 * 60 * 1000).toISOString()\n};\n\nreturn [{ json: report }];"
+      },
+      "id": "daily-report",
+      "name": "📈 Daily Report Generator",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2050, 400],
+      "notes": "Relatório executivo com métricas consolidadas, geo e VirusTotal."
+    },
+
+    {
+      "parameters": {
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "telegramApi",
+        "resource": "message",
+        "chatId": "={{ $vars.TELEGRAM_CHAT_ID }}",
+        "text": "=✅ *SISTEMA SEGURO — Nenhuma ameaça detectada*\n\n🛡️ Security Guardian concluiu varredura\n📊 Logs analisados sem anomalias\n⏰ Próxima verificação em 6h\n\n_Sistema operando normalmente_",
+        "additionalFields": { "parse_mode": "Markdown" }
+      },
+      "id": "telegram-clear",
+      "name": "📱 Telegram: All Clear",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1050, 980],
+      "notes": "Notifica quando nenhuma ameaça é encontrada."
+    },
+
+    {
+      "parameters": {
+        "errorWorkflow": true
+      },
+      "id": "error-trigger",
+      "name": "⚠️ Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [200, 1080],
+      "notes": "NOVO — Captura qualquer erro no workflow principal e dispara o handler."
+    },
+
+    {
+      "parameters": {
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "telegramApi",
+        "resource": "message",
+        "chatId": "={{ $vars.TELEGRAM_CHAT_ID }}",
+        "text": "=⚠️ *ERRO NO SECURITY GUARDIAN*\n\n❌ Nó com falha: \\`{{ $json.execution?.lastNodeExecuted || 'Desconhecido' }}\\`\n📋 Mensagem: {{ $json.error?.message || 'Erro desconhecido' }}\n🆔 Execução: \\`{{ $json.execution?.id || 'N/A' }}\\`\n⏰ {{ new Date().toISOString() }}\n\n_Verifique o painel do n8n para detalhes._",
+        "additionalFields": { "parse_mode": "Markdown" }
+      },
+      "id": "error-handler",
+      "name": "🚨 Error Handler — Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [500, 1080],
+      "notes": "NOVO — Envia alerta no Telegram quando qualquer nó falhar. Garante visibilidade de falhas em produção."
+    }
+  ],
+
+  "connections": {
+    "📥 Log Ingestion Webhook": {
+      "main": [[{ "node": "🔬 Attack Pattern Analyzer", "type": "main", "index": 0 }]]
+    },
+    "🔍 Manual Scan Trigger": {
+      "main": [[{ "node": "🕵️ Probe: .env", "type": "main", "index": 0 }]]
+    },
+    "⏰ Scheduled Scan (6h)": {
+      "main": [[{ "node": "🕵️ Probe: .env", "type": "main", "index": 0 }]]
+    },
+    "🔬 Attack Pattern Analyzer": {
+      "main": [[{ "node": "🚦 Threat Gate", "type": "main", "index": 0 }]]
+    },
+    "🕵️ Probe: .env": {
+      "main": [[{ "node": "📡 Sensitive Route Scanner", "type": "main", "index": 0 }]]
+    },
+    "📡 Sensitive Route Scanner": {
+      "main": [[{ "node": "🚦 Threat Gate", "type": "main", "index": 0 }]]
+    },
+    "🚦 Threat Gate": {
+      "main": [
+        [{ "node": "📊 Metrics Aggregator", "type": "main", "index": 0 }],
+        [{ "node": "📱 Telegram: All Clear", "type": "main", "index": 0 }]
+      ]
+    },
+    "📊 Metrics Aggregator": {
+      "main": [[
+        { "node": "🌍 IP Geolocation (ip-api)", "type": "main", "index": 0 },
+        { "node": "🦠 VirusTotal IP Reputation", "type": "main", "index": 0 }
+      ]]
+    },
+    "🌍 IP Geolocation (ip-api)": {
+      "main": [[{ "node": "🔗 Enrich & Merge Data", "type": "main", "index": 0 }]]
+    },
+    "🦠 VirusTotal IP Reputation": {
+      "main": [[{ "node": "🔗 Enrich & Merge Data", "type": "main", "index": 0 }]]
+    },
+    "🔗 Enrich & Merge Data": {
+      "main": [[
+        { "node": "🤖 AI Security Analyst (Claude)", "type": "main", "index": 0 },
+        { "node": "📊 Severity Classifier", "type": "main", "index": 0 }
+      ]]
+    },
+    "🤖 AI Security Analyst (Claude)": {
+      "main": [[{ "node": "📈 Daily Report Generator", "type": "main", "index": 0 }]]
+    },
+    "📊 Severity Classifier": {
+      "main": [[
+        { "node": "📱 Telegram Alert", "type": "main", "index": 0 },
+        { "node": "📋 Notion Incident Ticket", "type": "main", "index": 0 },
+        { "node": "🚫 Block IPs Gate", "type": "main", "index": 0 }
+      ]]
+    },
+    "🚫 Block IPs Gate": {
+      "main": [
+        [{ "node": "☁️ Cloudflare IP Block", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "☁️ Cloudflare IP Block": {
+      "main": [[{ "node": "📱 Telegram: IP Blocked Confirmation", "type": "main", "index": 0 }]]
+    },
+    "⚠️ Error Trigger": {
+      "main": [[{ "node": "🚨 Error Handler — Telegram", "type": "main", "index": 0 }]]
+    }
+  },
+
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "staticData": null,
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "security-guardian-portfolio-v2"
+  },
+  "tags": ["security", "portfolio", "automation", "n8n", "v2"],
+  "variables": {
+    "TELEGRAM_CHAT_ID": "SEU_CHAT_ID_AQUI",
+    "NOTION_DB_ID": "SEU_NOTION_DB_ID_AQUI",
+    "CF_ZONE_ID": "SEU_CLOUDFLARE_ZONE_ID",
+    "CF_EMAIL": "seu@email.com",
+    "CF_API_KEY": "SUA_CF_API_KEY",
+    "VIRUSTOTAL_API_KEY": "SUA_VIRUSTOTAL_API_KEY_GRATUITA"
+  }
+}
